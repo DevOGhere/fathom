@@ -19,9 +19,15 @@ Prices/quantities are **strings** in all streams — parse explicitly, never imp
 - Free tier: first day of each month, no API key. Cache volume mounted (`tardis-cache`) — without it every replay re-downloads.
 - depth channel replay: 600 msgs/min (deltas @100ms batching).
 
-## Databento (ES futures capstone) — PENDING
+## Databento ES MBP-10 — VERIFIED (sample pulled, $0.09)
 
-Needs account signup (Oji action, $125 free credit). Format inspection deferred until sample downloaded. Known from docs: MBP-10, ns timestamps, binary DBN format — verify empirically before trusting.
+Sample: `ES.c.0` (continuous front month) 2026-06-09 14:00→14:05 UTC, 288,530 records, 6.6MB DBN-zst (`data/raw/databento_es_sample.dbn.zst`, local only).
+
+- **ts_event + ts_recv both native nanoseconds** w/ tz — zero conversion needed, matches DateTime64(9). (Binance needs ms→ns ×1e6; Tardis replay µs→ns ×1e3. Three sources, three units — the normalize-at-ingest function is mandatory, unit-tested.)
+- **Model difference vs Binance:** MBP-10 rows carry the triggering event (`action` A/C/M, `side`, `price`, `size`, `sequence`) AND the full top-10 book state per row (`bid_px_00..09` etc). Not delta-only — each record is event + resulting book. Producer maps action→OrderBookDelta; book-state columns double as free ground truth for reconstruction tests (L4 gold).
+- **`sequence` monotonic int** — gap detection works same as Binance U/u.
+- **Rate reality check: ~960 msg/s sustained** (vs Binance BTC ~41 msg/s). The CME firehose is the real volume test — Gemini's GIL/batching concerns (MSG_003) are not theoretical at this rate.
+- Cost discipline: probe script quotes via `metadata.get_cost` BEFORE pulling, hard-aborts over $0.50. Capstone pull (1 week) deferred to Phase 3, estimate ~$10-15.
 
 ## Implications for the .proto (Day 3)
 
