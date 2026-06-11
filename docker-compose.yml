@@ -92,7 +92,28 @@ services:
       retries: 5
       start_period: 10s
 
+  tardis-machine:
+    image: tardisdev/tardis-machine@sha256:04a6ed658fbb8aadcc46e91037b433f08b4c72e91be451eabbbe43d126129c9b  # latest as of 2026-06-12
+    container_name: fathom-tardis
+    environment:
+      # First-day-of-month data is free without an API key
+      TM_CACHE_DIR: /.cache
+    ports:
+      - "8000:8000"   # HTTP replay API
+      - "8001:8001"   # WS replay API
+    volumes:
+      - tardis-cache:/.cache   # persistent cache — MSG_002: without it, replays are painfully slow
+    healthcheck:
+      # image has no wget/curl (node-only); root 404 still proves the server
+      # answers — any HTTP status = alive
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://localhost:8000/',r=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   redpanda-data:
   timescale-data:
   clickhouse-data:
+  tardis-cache:
