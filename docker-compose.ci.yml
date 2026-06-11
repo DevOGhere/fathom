@@ -1,0 +1,34 @@
+# CI overlay — GitHub Actions runners (~7GB RAM). Audit MSG_010 fix.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d
+# Local dev uses base file alone (redpanda 1G per master plan).
+
+services:
+  redpanda:
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    mem_limit: 768m
+
+  redpanda-console:
+    mem_limit: 256m
+
+  timescaledb:
+    command: postgres -c shared_buffers=128MB
+    mem_limit: 1g
+
+  clickhouse:
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      # 1GB hard cap per audit
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: "1073741824"
+    mem_limit: 1536m
