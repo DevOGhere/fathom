@@ -2,3 +2,10 @@
 # CI-lane concern (testing-and-ci.md) — expand with producer/probe deps later.
 protobuf==6.33.6
 grpcio-tools==1.81.1
+
+# Producer (Phase 1). confluent-kafka wraps librdkafka (C) for low-overhead
+# produce. [schemaregistry,protobuf] extras pull the SR client (httpx) +
+# ProtobufSerializer deps used for RecordNameStrategy publishing.
+confluent-kafka[schemaregistry,protobuf]==2.14.2
+websockets==16.0
+prometheus-client==0.25.0

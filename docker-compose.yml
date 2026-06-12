@@ -96,6 +96,29 @@ services:
       retries: 5
       start_period: 10s
 
+  producer:
+    build:
+      context: .
+      dockerfile: producer/Dockerfile
+    container_name: fathom-producer
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: redpanda:9092
+      SCHEMA_REGISTRY_URL: http://redpanda:8081
+      METRICS_PORT: 8002
+    ports:
+      - "8002:8002"   # Prometheus metrics (messages_produced_total)
+    restart: unless-stopped
+    healthcheck:
+      # /metrics serves once start_http_server is up — proves the loop is alive.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8002/metrics')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   tardis-machine:
     image: tardisdev/tardis-machine@sha256:04a6ed658fbb8aadcc46e91037b433f08b4c72e91be451eabbbe43d126129c9b  # latest as of 2026-06-12
     container_name: fathom-tardis
