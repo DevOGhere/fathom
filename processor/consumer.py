@@ -69,6 +69,10 @@ COMMIT_ASYNC = os.environ.get("COMMIT_ASYNC", "0") == "1"
 # that batch's write completes. Same at-least-once ordering, no hot-path
 # stall (the sync flush every FLUSH_SECONDS starves consumption — measured).
 PIPELINED_FLUSH = os.environ.get("PIPELINED_FLUSH", "0") == "1"
+# poll() blocks up to this long when no message is waiting — during quiet
+# gaps that delay is added straight onto buffered rows' age, so it must be
+# smaller than the flush window or it IS the tail latency.
+POLL_TIMEOUT_S = float(os.environ.get("POLL_TIMEOUT_S", "0.1"))
 
 PG_DSN = (f"host={os.environ.get('PGHOST', 'localhost')} "
           f"port={os.environ.get('PGPORT', '5432')} "
@@ -177,7 +181,7 @@ class Processor:
         print(f"consuming {RAW_TOPICS}  metrics :{METRICS_PORT}", flush=True)
         try:
             while not stop_flag["stop"]:
-                msg = self._consumer.poll(0.1)
+                msg = self._consumer.poll(POLL_TIMEOUT_S)
                 self._producer.poll(0)
                 if msg is not None:
                     if msg.error():

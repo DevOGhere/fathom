@@ -72,9 +72,20 @@ class DualSink:
     def __init__(self, pg_dsn: str, ch_host: str, ch_port: int,
                  ch_user: str, ch_password: str, ch_db: str = "fathom") -> None:
         self._pg = psycopg.connect(pg_dsn, autocommit=False)
+        # CH_ASYNC_INSERT=1: small frequent synchronous inserts are
+        # ClickHouse's documented anti-pattern — each one cuts a new on-disk
+        # part (measured P50 68ms / P90 129ms per 20-row insert in the Docker
+        # VM, vs TimescaleDB's 2.6ms). async_insert buffers server-side and
+        # forms proper parts; wait_for_async_insert=0 acks at buffer-append
+        # (~ms). Durability window = the server buffer (200ms/1MB default);
+        # recovery path on CH crash = Kafka retention + parquet archive —
+        # the architecture's existing replay story. Dual-store row-parity
+        # checks remain the lie detector for silent loss.
+        ch_settings = ({"async_insert": 1, "wait_for_async_insert": 0}
+                       if os.environ.get("CH_ASYNC_INSERT", "0") == "1" else {})
         self._ch = clickhouse_connect.get_client(
             host=ch_host, port=ch_port, username=ch_user,
-            password=ch_password, database=ch_db)
+            password=ch_password, database=ch_db, settings=ch_settings)
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sink")
         # Pipelined-flush lane (Phase 3 Chunk B): one background batch in
         # flight max, so the consume loop never blocks on a DB round-trip.
@@ -116,9 +127,13 @@ class DualSink:
 
     def _execute(self, trades: list[tuple], features: list[tuple],
                  store_ts_ns: int) -> int:
+        t0 = time.monotonic()
         futures = [self._pool.submit(self._write_ts, trades, features),
                    self._pool.submit(self._write_ch, trades, features)]
         done, _ = wait(futures)
+        if os.environ.get("DEBUG_FLUSH") == "1":
+            print(f"flush {len(trades)+len(features)} rows "
+                  f"{(time.monotonic()-t0)*1000:.1f}ms", flush=True)
         for f in done:
             f.result()                              # re-raise store failures
         for row in trades:                          # recv_ts_ns is index -2
@@ -156,6 +171,7 @@ class DualSink:
         return self._inflight
 
     def _write_ts(self, trades: list[tuple], features: list[tuple]) -> None:
+        t0 = time.monotonic()
         with self._pg.pipeline():                  # protocol-level batching
             with self._pg.cursor() as cur:
                 if trades:
@@ -163,12 +179,17 @@ class DualSink:
                 if features:
                     cur.executemany(_TS_FEATURES_SQL, features)
         self._pg.commit()
+        if os.environ.get("DEBUG_FLUSH") == "1":
+            print(f"ts_write {(time.monotonic()-t0)*1000:.1f}ms", flush=True)
 
     def _write_ch(self, trades: list[tuple], features: list[tuple]) -> None:
+        t0 = time.monotonic()
         if trades:
             self._ch.insert("trades", trades, column_names=_TRADE_COLS)
         if features:
             self._ch.insert("derived_features", features, column_names=_FEATURE_COLS)
+        if os.environ.get("DEBUG_FLUSH") == "1":
+            print(f"ch_write {(time.monotonic()-t0)*1000:.1f}ms", flush=True)
 
     def close(self) -> None:
         if self._inflight is not None:

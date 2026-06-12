@@ -243,9 +243,14 @@ def main() -> int:
         ("e3-asynccommit", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05",
                             "COMMIT_ASYNC": "1"}),
         ("e4-pipelined", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05",
-                          "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1"}),
+                          "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1",
+                          "POLL_TIMEOUT_S": "0.02"}),
         ("e5-pipelined20", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.02",
-                            "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1"}),
+                            "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1",
+                            "POLL_TIMEOUT_S": "0.02"}),
+        ("e6-chasync", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.02",
+                        "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1",
+                        "POLL_TIMEOUT_S": "0.02", "CH_ASYNC_INSERT": "1"}),
     ]
     results = [experiment(n, k, warm, meas) for n, k in ladder]
     healthy = [r for r in results if not r.get("crashed") and r["n"] > 0]
