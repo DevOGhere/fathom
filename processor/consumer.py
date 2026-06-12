@@ -79,7 +79,7 @@ class Processor:
     def __init__(self) -> None:
         self._consumer = Consumer({
             "bootstrap.servers": BOOTSTRAP,
-            "group.id": "fathom-processor",
+            "group.id": os.environ.get("CONSUMER_GROUP", "fathom-processor"),  # replay runs use a side group
             "auto.offset.reset": OFFSET_RESET,
             "enable.auto.commit": False,       # commit AFTER successful flush only
         })

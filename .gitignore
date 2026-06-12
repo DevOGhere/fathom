@@ -8,3 +8,5 @@ venv/
 *_pb2.pyi
 *_pb2_grpc.py
 .DS_Store
+data/parquet/
+data/p2_soak_result.txt

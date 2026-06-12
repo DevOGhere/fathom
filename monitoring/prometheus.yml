@@ -1,0 +1,25 @@
+# Fathom metrics scrape map (Phase 3 A4).
+# Producer/processor/archiver run host-side (operational crib) -> reached via
+# host.docker.internal; Redpanda exposes its own /public_metrics inside the
+# compose network.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: producer
+    static_configs:
+      - targets: ["host.docker.internal:8002"]
+  - job_name: processor
+    static_configs:
+      - targets: ["host.docker.internal:8003"]
+  - job_name: archiver
+    static_configs:
+      - targets: ["host.docker.internal:8004"]
+  - job_name: replay
+    static_configs:
+      - targets: ["host.docker.internal:8005"]
+  - job_name: redpanda
+    metrics_path: /public_metrics
+    static_configs:
+      - targets: ["redpanda:9644"]

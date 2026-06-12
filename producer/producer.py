@@ -105,6 +105,13 @@ class FathomProducer:
         if parsed is None:
             return
         pb, msg_type = parsed
+        await self.publish(venue, pb, msg_type)
+
+    async def publish(self, venue: Venue, pb, msg_type: str) -> None:
+        """Serialize an already-built proto and enqueue it. The seam between
+        parsing and transport: WS venues arrive via `handle`, non-WS sources
+        (Databento DBN replay) build protos themselves and publish here —
+        one serializer set, one backpressure path, regardless of source."""
         ctx = SerializationContext(venue.topic, MessageField.VALUE)
         value = self._ser[type(pb)](pb, ctx)
         await self._enqueue(venue, value, msg_type)
@@ -158,6 +165,14 @@ async def _stream(producer: FathomProducer, venue: Venue, stop: asyncio.Event) -
                 if venue.subscribe is not None:
                     await ws.send(json.dumps(venue.subscribe))
                 print(f"WS connected {venue.name} -> {venue.topic}", flush=True)
+                if venue.bootstrap is not None:
+                    # Snapshot-first sync (MSG_052/053): blocking HTTP fetch
+                    # off-loop, published before any stream frame.
+                    parsed = await asyncio.to_thread(venue.bootstrap, time.monotonic_ns())
+                    if parsed is not None:
+                        pb, msg_type = parsed
+                        await producer.publish(venue, pb, msg_type)
+                        print(f"bootstrap snapshot published {venue.name}", flush=True)
                 async for raw in ws:
                     recv_ts_ns = time.monotonic_ns()  # LATENCY TRAP — first line
                     if attempt and time.monotonic() - connected_at >= HEALTHY_AFTER_S:
@@ -165,6 +180,10 @@ async def _stream(producer: FathomProducer, venue: Venue, stop: asyncio.Event) -
                     await producer.handle(venue, raw, recv_ts_ns)
                     if stop.is_set():
                         break
+            if venue.one_shot:
+                # Replay venues: server closing the WS = window exhausted. Done.
+                print(f"replay complete {venue.name}", flush=True)
+                return
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 — any drop -> backoff + reconnect
@@ -181,9 +200,31 @@ async def _stream(producer: FathomProducer, venue: Venue, stop: asyncio.Event) -
                 pass
 
 
-async def main() -> None:
+def _select_venues() -> tuple:
+    """Live venues by default; `--replay tardis` (or REPLAY=tardis) swaps in
+    the historical Binance replay venue — same parser, same core, M3 parity.
+    Window via --from/--to (REPLAY_FROM/REPLAY_TO), default first-of-month
+    (free tier on tardis-machine)."""
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--replay", choices=["tardis"], default=os.environ.get("REPLAY"))
+    p.add_argument("--from", dest="replay_from",
+                   default=os.environ.get("REPLAY_FROM", "2026-06-01"))
+    p.add_argument("--to", dest="replay_to",
+                   default=os.environ.get("REPLAY_TO", "2026-06-01 00:05"))
+    args = p.parse_args()
+    if args.replay == "tardis":
+        return (venues.tardis_binance_replay(
+            args.replay_from, args.replay_to,
+            tardis_http=os.environ.get("TARDIS_HTTP", "http://localhost:8000"),
+            tardis_ws=os.environ.get("TARDIS_WS", "ws://localhost:8001"),
+        ),)
+    return venues.ALL
+
+
+async def main(active: tuple) -> None:
     start_http_server(METRICS_PORT)
-    names = ", ".join(v.name for v in venues.ALL)
+    names = ", ".join(v.name for v in active)
     print(f"metrics on :{METRICS_PORT}  bootstrap={BOOTSTRAP}  venues=[{names}]", flush=True)
     producer = FathomProducer()
     stop = asyncio.Event()
@@ -193,7 +234,7 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     poller = asyncio.create_task(_poll_loop(producer, stop))
-    streams = [asyncio.create_task(_stream(producer, v, stop)) for v in venues.ALL]
+    streams = [asyncio.create_task(_stream(producer, v, stop)) for v in active]
     try:
         await asyncio.gather(*streams)
     finally:
@@ -204,4 +245,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(_select_venues()))

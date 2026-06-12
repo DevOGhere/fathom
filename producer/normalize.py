@@ -24,6 +24,20 @@ def binance_ms_to_ns(ms_ts: int | str) -> int:
     return int(ms_ts) * 1_000_000
 
 
+def binance_ts_to_ns(ts: int | str) -> int:
+    """Binance event timestamp -> ns, unit-aware (Phase-3 Tardis finding).
+
+    Live Binance sends `E`/`T` as 13-digit MILLISECONDS; tardis-machine
+    replays the same fields as 16-digit MICROSECONDS (probed empirically,
+    scripts/probe_tardis_ws.py: E=1780272000140602). The replay-parity
+    contract routes both sources through the same parser, so the unit decision
+    must live here: >= 1e14 is µs (ms won't reach 1e14 until year 5138), else
+    ms. Integer scaling only — no float math.
+    """
+    ts = int(ts)
+    return ts * 1_000 if ts >= 100_000_000_000_000 else ts * 1_000_000
+
+
 def coinbase_iso_to_ns(iso_ts: str) -> int:
     """Coinbase event timestamp (ISO-8601 string, µs precision) -> ns.
 

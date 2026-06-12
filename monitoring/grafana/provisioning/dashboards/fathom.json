@@ -1,0 +1,101 @@
+{
+  "uid": "fathom-main",
+  "title": "Fathom — Market Data Pipeline",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Tick-to-store latency (derived_features)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "histogram_quantile(0.99, sum(rate(fathom_tick_to_store_latency_ns_bucket{table=\"derived_features\"}[1m])) by (le)) / 1e6",
+          "legendFormat": "P99"
+        },
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "histogram_quantile(0.50, sum(rate(fathom_tick_to_store_latency_ns_bucket{table=\"derived_features\"}[1m])) by (le)) / 1e6",
+          "legendFormat": "P50"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Produced msg/s by venue",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "mps" }, "overrides": [] },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "sum(rate(messages_produced_total[1m])) by (venue)",
+          "legendFormat": "{{venue}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Book gaps (lifetime)",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "sum(fathom_book_gaps_total) by (venue)",
+          "legendFormat": "{{venue}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Rows stored/s by table",
+      "gridPos": { "h": 6, "w": 9, "x": 6, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "sum(rate(fathom_rows_stored_total[1m])) by (table)",
+          "legendFormat": "{{table}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Archiver: buffered + archived/s",
+      "gridPos": { "h": 6, "w": 9, "x": 15, "y": 8 },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "fathom_archiver_buffered_rows",
+          "legendFormat": "buffered"
+        },
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "sum(rate(fathom_rows_archived_total[1m])) by (type)",
+          "legendFormat": "archived/s {{type}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Redpanda: bytes in/s",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 14 },
+      "fieldConfig": { "defaults": { "unit": "Bps" }, "overrides": [] },
+      "targets": [
+        {
+          "datasource": { "uid": "prometheus" },
+          "expr": "sum(rate(redpanda_kafka_request_bytes_total{redpanda_request=\"produce\"}[1m]))",
+          "legendFormat": "produce bytes/s"
+        }
+      ]
+    }
+  ]
+}
