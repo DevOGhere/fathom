@@ -52,7 +52,8 @@ and benchmarked on live crypto feeds plus institutional CME data.
 | Institutional throughput | 288,530 DBN records replayed at **116,714 rec/s**; processor drained the full firehose, 276,961 features exact, 0 gaps |
 | Determinism (L4) | Same 2,000-frame slice replayed twice → identical book-state hash |
 | Archive integrity | Row-exact parquet vs topic watermarks across every stable (type, venue) set |
-| Tick-to-store latency | See `data/p3_results.txt` — steady-state P99 after the fetch-parameter ladder (`fetch.wait.max.ms` 500→10 was the dominant term; the default buffers fetches for up to half a second) |
+| Tick-to-store latency | **P50 20.4ms / P99 63.4ms** over a 1-hour live soak (96,471 samples, 0 gaps, exact dual-store parity). The tuning ladder that got there — 3.7s → 241ms → 63ms — is in `data/p3_results.txt`, one measured knob per rung: pipelined background flush, sub-window poll timeout, ClickHouse `async_insert` |
+| Throughput ceiling (stated, measured) | At a sustained 3,000 rec/s replay the single-process consumer loses **nothing** (0 gaps) but accumulates lag — the Python book+features loop saturates at a few k msg/s. Live multi-venue crypto is ~100 msg/s. Scaling path is the standard one: partition the topic, parallel consumers |
 
 ## Why this isn't fake streaming
 
