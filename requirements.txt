@@ -1,0 +1,4 @@
+# Proto toolchain (Phase 0 Day 3). Pinned; full hash-checked lockfile is a
+# CI-lane concern (testing-and-ci.md) — expand with producer/probe deps later.
+protobuf==6.33.6
+grpcio-tools==1.81.1

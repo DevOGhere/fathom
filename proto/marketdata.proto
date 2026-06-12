@@ -1,0 +1,78 @@
+syntax = "proto3";
+package marketdata;
+
+// Nanosecond Unix timestamps throughout.
+// recv_ts_ns: set by producer on WebSocket message receipt (CLOCK_MONOTONIC offset from epoch).
+// store_ts_ns: set by consumer immediately before DB write.
+// NB: monotonic clock is not wall-clock; recv_ts_ns is useful for latency math only,
+//     not for cross-machine event ordering.
+
+message Trade {
+  string venue        = 1;   // "binance", "coinbase", "databento"
+  string symbol       = 2;   // "btcusdt", "ESM5"
+  int64  trade_id     = 3;
+  double price        = 4;
+  double quantity     = 5;
+  bool   is_buyer_maker = 6;
+  int64  event_ts_ns  = 7;   // exchange timestamp (nanoseconds)
+  int64  recv_ts_ns   = 8;   // producer receipt (monotonic)
+}
+
+message PriceLevel {
+  double price    = 1;
+  double quantity = 2;
+}
+
+// Full snapshot — sent on connect and after gap detection triggers reset
+message OrderBookSnapshot {
+  string venue          = 1;
+  string symbol         = 2;
+  int64  last_update_id = 3;
+  repeated PriceLevel bids = 4;
+  repeated PriceLevel asks = 5;
+  int64  event_ts_ns    = 6;
+  int64  recv_ts_ns     = 7;
+}
+
+// Incremental delta — the normal message type
+message OrderBookDelta {
+  string venue          = 1;
+  string symbol         = 2;
+  int64  first_update_id = 3;
+  int64  last_update_id  = 4;
+  repeated PriceLevel bid_updates = 5;
+  repeated PriceLevel ask_updates = 6;
+  int64  event_ts_ns    = 7;
+  int64  recv_ts_ns     = 8;
+}
+
+// Derived features — published to market.derived.{venue}.{symbol}
+message DerivedFeatures {
+  string venue           = 1;
+  string symbol          = 2;
+  int64  derived_at_ns   = 3;   // when computed (monotonic)
+  double mid_price       = 4;
+  double microprice      = 5;   // (bid_p * ask_q + ask_p * bid_q) / (ask_q + bid_q)
+  double obi_top1        = 6;   // OBI using top-1 level
+  double obi_top5        = 7;   // OBI using top-5 levels
+  double effective_spread = 8;  // 2 * |trade_price - mid| — null if no recent trade
+  double best_bid        = 9;
+  double best_ask        = 10;
+  double best_bid_qty    = 11;
+  double best_ask_qty    = 12;
+  int64  recv_ts_ns      = 13;  // propagated from source message
+  int64  store_ts_ns     = 14;  // set by consumer before DB write
+}
+
+message OHLCVBar {
+  string venue      = 1;
+  string symbol     = 2;
+  int64  bar_open_ts_ns = 3;
+  int32  bar_seconds    = 4;   // 60, 300, 3600
+  double open       = 5;
+  double high       = 6;
+  double low        = 7;
+  double close      = 8;
+  double volume     = 9;
+  int64  trade_count = 10;
+}

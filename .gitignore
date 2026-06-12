@@ -5,5 +5,6 @@ __pycache__/
 .venv/
 venv/
 *_pb2.py
+*_pb2.pyi
 *_pb2_grpc.py
 .DS_Store
