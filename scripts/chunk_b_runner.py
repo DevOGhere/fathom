@@ -15,8 +15,11 @@ Designed to run unattended (Oji's lid-shut window). Sequence:
      windows (ground truth, immune to scrape timing), per-minute trade
      continuity. Latency from the soak's own histogram delta (warm -> end).
 
-Prereq: containerized processor STOPPED (single-writer guarantee for live
-rows); containerized producer keeps feeding live topics. Archiver may run.
+Prereq: containerized processor AND producer STOPPED. The runner starts its
+OWN host-side producer: recv_ts_ns/store_ts_ns are CLOCK_MONOTONIC and only
+comparable on one host (the LOOM-005 landmine — a container producer + host
+processor measured 5s phantom latency), and a fresh producer re-subscribes
+Coinbase so latest-offset consumers get the one-time snapshot. Archiver may run.
 
 Verdict -> data/p3_results.txt. Exit code 0 = soak PASS.
 Run: caffeinate -is .venv/bin/python scripts/chunk_b_runner.py [--quick]
@@ -98,6 +101,15 @@ def percentile(delta: dict[float, float], q: float) -> float:
 
 def bucket_delta(a: dict[float, float], b: dict[float, float]) -> dict[float, float]:
     return {e: b.get(e, 0.0) - a.get(e, 0.0) for e in b}
+
+
+def start_producer() -> subprocess.Popen:
+    """Host-side live producer — same host as the experiment processors, so
+    the monotonic latency trap is valid; fresh Coinbase subscribe = snapshot."""
+    env = {**ENV, "METRICS_PORT": "8002"}
+    logf = open("/tmp/p3b_producer.log", "w")
+    return subprocess.Popen([PY, "-m", "producer.producer"], cwd=REPO,
+                            stdout=logf, stderr=subprocess.STDOUT, env=env)
 
 
 def start_processor(name: str, knobs: dict[str, str], topics: str) -> subprocess.Popen:
@@ -214,6 +226,12 @@ def main() -> int:
     warm, meas = (30, 60) if args.quick else (90, 300)
     soak_s = 180 if args.quick else 3600
 
+    producer = start_producer()
+    time.sleep(10)
+    if producer.poll() is not None:
+        log("host producer DIED at start — see /tmp/p3b_producer.log")
+        return 2
+
     ladder = [
         ("e0-baseline", {}),
         ("e1-fetch10", {"FETCH_WAIT_MAX_MS": "10"}),
@@ -233,7 +251,10 @@ def main() -> int:
         "load3000", dict(best["knobs"]), warm_s=20, meas_s=60,
         topics=LIVE_TOPICS + ",market.raw.databento.es", load=load))
 
-    ok = soak(dict(best["knobs"]), soak_s)
+    try:
+        ok = soak(dict(best["knobs"]), soak_s)
+    finally:
+        stop(producer)
     log(f"CHUNK B {'PASS' if ok else 'FAIL'} — {datetime.now(timezone.utc).isoformat()}")
     return 0 if ok else 1
 
