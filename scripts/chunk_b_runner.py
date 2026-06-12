@@ -131,7 +131,13 @@ def stop(proc: subprocess.Popen, timeout: float = 20) -> None:
 
 def experiment(name: str, knobs: dict[str, str], warm_s: int, meas_s: int,
                topics: str = LIVE_TOPICS, load: subprocess.Popen | None = None) -> dict:
+    """Order matters: processor subscribes FIRST, then a fresh producer starts —
+    Coinbase sends its full snapshot only at subscribe time, so a latest-offset
+    consumer must already be listening or its coinbase book never syncs
+    (the quick-soak 3,052-phantom-gap lesson)."""
     proc = start_processor(name, knobs, topics)
+    time.sleep(8)                      # subscribed + assigned before data flows
+    producer = start_producer()
     time.sleep(warm_s)
     if proc.poll() is not None:
         log(f"[{name}] processor DIED during warmup — see /tmp/p3b_{name}.log")
@@ -141,6 +147,7 @@ def experiment(name: str, knobs: dict[str, str], warm_s: int, meas_s: int,
     crashed = proc.poll() is not None
     snap1, g1 = buckets(metrics()), gaps(metrics())
     stop(proc)
+    stop(producer)
     if load is not None:
         stop(load)
     d = bucket_delta(snap0, snap1)
@@ -158,7 +165,9 @@ def experiment(name: str, knobs: dict[str, str], warm_s: int, meas_s: int,
 def soak(knobs: dict[str, str], duration_s: int) -> bool:
     t_start = datetime.now(timezone.utc).replace(microsecond=0)
     proc = start_processor("soak", knobs, LIVE_TOPICS)
-    time.sleep(90)                      # startup sync settles
+    time.sleep(8)
+    producer = start_producer()         # after subscribe — coinbase snapshot flows
+    time.sleep(82)                      # startup sync settles
     if proc.poll() is not None:
         log("[soak] processor died in warmup — FAIL")
         return False
@@ -174,6 +183,7 @@ def soak(knobs: dict[str, str], duration_s: int) -> bool:
             break
     g1, snap1 = gaps(metrics()), buckets(metrics())
     stop(proc)
+    stop(producer)
     t_end = datetime.now(timezone.utc).replace(microsecond=0)
 
     d = bucket_delta(snap0, snap1)
@@ -226,16 +236,12 @@ def main() -> int:
     warm, meas = (30, 60) if args.quick else (90, 300)
     soak_s = 180 if args.quick else 3600
 
-    producer = start_producer()
-    time.sleep(10)
-    if producer.poll() is not None:
-        log("host producer DIED at start — see /tmp/p3b_producer.log")
-        return 2
-
     ladder = [
         ("e0-baseline", {}),
         ("e1-fetch10", {"FETCH_WAIT_MAX_MS": "10"}),
         ("e2-fetch10-flush50", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05"}),
+        ("e3-asynccommit", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05",
+                            "COMMIT_ASYNC": "1"}),
     ]
     results = [experiment(n, k, warm, meas) for n, k in ladder]
     viable = [r for r in results if not r.get("crashed") and r["n"] > 0]
@@ -251,10 +257,7 @@ def main() -> int:
         "load3000", dict(best["knobs"]), warm_s=20, meas_s=60,
         topics=LIVE_TOPICS + ",market.raw.databento.es", load=load))
 
-    try:
-        ok = soak(dict(best["knobs"]), soak_s)
-    finally:
-        stop(producer)
+    ok = soak(dict(best["knobs"]), soak_s)
     log(f"CHUNK B {'PASS' if ok else 'FAIL'} — {datetime.now(timezone.utc).isoformat()}")
     return 0 if ok else 1
 

@@ -59,6 +59,11 @@ OFFSET_RESET = os.environ.get("OFFSET_RESET", "latest")
 FETCH_WAIT_MAX_MS = int(os.environ.get("FETCH_WAIT_MAX_MS", "500"))
 FETCH_MIN_BYTES = int(os.environ.get("FETCH_MIN_BYTES", "1"))
 QUEUED_MIN_MESSAGES = int(os.environ.get("QUEUED_MIN_MESSAGES", "100000"))
+# COMMIT_ASYNC=1: offsets still committed strictly AFTER a successful flush
+# (the at-least-once contract is the ORDERING, unchanged) — but the commit
+# round-trip no longer blocks the consume loop. A failed async commit just
+# re-delivers an already-flushed batch.
+COMMIT_ASYNC = os.environ.get("COMMIT_ASYNC", "0") == "1"
 
 PG_DSN = (f"host={os.environ.get('PGHOST', 'localhost')} "
           f"port={os.environ.get('PGPORT', '5432')} "
@@ -186,7 +191,7 @@ class Processor:
 
                 if self._sink.should_flush():
                     if self._sink.flush():
-                        self._consumer.commit(asynchronous=False)  # post-flush only
+                        self._consumer.commit(asynchronous=COMMIT_ASYNC)  # post-flush only
         finally:
             self._sink.close()
             self._producer.flush(10)
