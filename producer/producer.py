@@ -1,28 +1,25 @@
-"""Fathom Phase 1 — live streaming ingestion producer.
+"""Fathom Phase 1 — live streaming ingestion producer (venue-agnostic).
 
-Binance WebSocket -> protobuf -> Redpanda topic `market.raw.binance.btcusdt`.
+Binance + Coinbase WebSockets -> protobuf -> Redpanda topics
+`market.raw.{venue}.{symbol}`. One asyncio task per venue, sharing a single
+Kafka producer + per-proto-type serializers. The only venue-specific code lives
+in producer/venues.py; this core never parses an exchange payload itself.
 
-Design (ratified MSG_030 constraints + MSG_032/033 decisions A/B/C):
-  - asyncio + confluent-kafka-python (librdkafka) ONLY. No streaming frameworks.
-  - LATENCY TRAP: `recv_ts_ns = time.monotonic_ns()` is the FIRST statement in
-    the receive-loop body, before json.loads, before any field touch. Every µs
-    lost before that stamp corrupts the tick-to-store latency metric.
-  - One topic, two proto types (Trade + OrderBookSnapshot) multiplexed via
-    RecordNameStrategy — each registers its own SR subject (marketdata.Trade /
-    marketdata.OrderBookSnapshot) WITHOUT a oneof envelope, keeping the
-    M4-frozen schema intact (decision A).
-  - Idempotent producer (acks=all, ordered) + lz4 compression — correctness
-    first for the lossless-replay claim (decision B).
-  - depth20 carries no exchange timestamp -> event_ts_ns = 0 sentinel; trade
-    `T` is ms -> ns via normalize.binance_ms_to_ns (decision C).
-  - Exponential backoff + jitter on WS reconnect; messages_produced_total
-    Prometheus counter, incremented on confirmed delivery.
+Design (ratified MSG_030 + decisions A/B/C, backpressure fix MSG_035):
+  - asyncio + confluent-kafka (librdkafka) ONLY. No streaming frameworks.
+  - LATENCY TRAP: recv_ts_ns = time.monotonic_ns() is the FIRST statement in
+    each receive-loop body, before json.loads / parse.
+  - RecordNameStrategy: Trade / OrderBookSnapshot / OrderBookDelta each register
+    their own SR subject — multiple types per topic, frozen schema untouched.
+  - Idempotent producer (acks=all, ordered) + lz4.
+  - Non-blocking async backpressure: on BufferError, poll(0) then
+    `await asyncio.sleep` — never freezes the loop (would starve WS keepalives).
+  - Exponential backoff + jitter per venue; messages_produced_total{venue,
+    symbol,type} incremented on confirmed delivery.
 
-This is a RAW RELAY. Order-book reconstruction (snapshot+delta sync, gap
-detection) is Phase 2's processor — the producer never interprets the book.
+Raw relay only — order-book reconstruction is Phase 2.
 
 Run (host):  .venv/bin/python -m producer.producer
-Run (container): see docker-compose `producer` service.
 """
 
 from __future__ import annotations
@@ -47,31 +44,21 @@ from confluent_kafka.schema_registry.protobuf import ProtobufSerializer
 from confluent_kafka.serialization import MessageField, SerializationContext
 from prometheus_client import Counter, start_http_server
 
-# Generated bindings live in proto/ (gitignored — run scripts/gen_proto.sh).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "proto"))
 import marketdata_pb2 as md  # noqa: E402
 
-from producer.normalize import binance_ms_to_ns  # noqa: E402
+from producer import venues  # noqa: E402
+from producer.venues import Venue  # noqa: E402
 
 # --- Config (env-overridable; defaults target the docker-compose network) ----
-VENUE = "binance"
-SYMBOL = "btcusdt"
-TOPIC = os.environ.get("PRODUCER_TOPIC", f"market.raw.{VENUE}.{SYMBOL}")
 BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "localhost:19092")
 SR_URL = os.environ.get("SCHEMA_REGISTRY_URL", "http://localhost:18081")
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "8002"))
-WS_URL = os.environ.get(
-    "BINANCE_WS_URL",
-    "wss://stream.binance.com:9443/stream?"
-    "streams=btcusdt@depth20@100ms/btcusdt@trade",
-)
 
-# Backoff schedule for WS reconnect.
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 30.0
 BACKOFF_JITTER_S = 0.5
-# A connection that survives this long is "healthy" -> reset the backoff ramp.
-HEALTHY_AFTER_S = 60.0
+HEALTHY_AFTER_S = 60.0   # a connection surviving this long resets the backoff ramp
 
 MESSAGES_PRODUCED = Counter(
     "messages_produced_total",
@@ -81,47 +68,19 @@ MESSAGES_PRODUCED = Counter(
 
 
 def _on_delivery(venue: str, symbol: str, msg_type: str, err, _msg) -> None:
-    """librdkafka delivery callback. Counts only ACKed messages (err is None)
-    so the metric reflects what actually reached the broker, not what we tried
-    to enqueue. Runs on the producer's poll thread — keep it cheap."""
+    """librdkafka delivery callback. Counts only ACKed messages (err is None).
+    Runs on the producer poll thread — keep it cheap."""
     if err is not None:
-        print(f"DELIVERY FAILED [{msg_type}]: {err}", file=sys.stderr, flush=True)
+        print(f"DELIVERY FAILED [{venue}/{msg_type}]: {err}", file=sys.stderr, flush=True)
         return
     MESSAGES_PRODUCED.labels(venue, symbol, msg_type).inc()
 
 
-def _to_trade(data: dict, recv_ts_ns: int) -> md.Trade:
-    """Binance @trade payload -> Trade proto. `T` (trade time, ms) -> ns."""
-    return md.Trade(
-        venue=VENUE,
-        symbol=SYMBOL,
-        trade_id=int(data["t"]),
-        price=float(data["p"]),
-        quantity=float(data["q"]),
-        is_buyer_maker=bool(data["m"]),
-        event_ts_ns=binance_ms_to_ns(data["T"]),
-        recv_ts_ns=recv_ts_ns,
-    )
-
-
-def _to_snapshot(data: dict, recv_ts_ns: int) -> md.OrderBookSnapshot:
-    """Binance @depth20 partial-book payload -> OrderBookSnapshot proto.
-    depth20 carries lastUpdateId only — NO exchange timestamp -> event_ts_ns=0."""
-    return md.OrderBookSnapshot(
-        venue=VENUE,
-        symbol=SYMBOL,
-        last_update_id=int(data["lastUpdateId"]),
-        bids=[md.PriceLevel(price=float(p), quantity=float(q)) for p, q in data["bids"]],
-        asks=[md.PriceLevel(price=float(p), quantity=float(q)) for p, q in data["asks"]],
-        event_ts_ns=0,
-        recv_ts_ns=recv_ts_ns,
-    )
-
-
 class FathomProducer:
-    """Owns the Kafka producer + per-type protobuf serializers and the
-    JSON->proto dispatch. Serializers are bound one-per-message-type; under
-    RecordNameStrategy each auto-registers its own subject on first produce."""
+    """Shared Kafka producer + per-proto-type serializers. Under
+    RecordNameStrategy each serializer auto-registers its own subject
+    (marketdata.Trade / .OrderBookSnapshot / .OrderBookDelta) regardless of
+    which venue/topic emitted it."""
 
     def __init__(self) -> None:
         self._producer = Producer({
@@ -129,64 +88,46 @@ class FathomProducer:
             "client.id": "fathom-producer",
             "enable.idempotence": True,   # => acks=all, retries, ordered, in-flight<=5
             "compression.type": "lz4",    # AUDITOR mandate (MSG_022)
-            "linger.ms": 5,               # tiny batch window; near-zero added latency
+            "linger.ms": 5,
         })
         sr = SchemaRegistryClient({"url": SR_URL})
-        ser_conf = {"subject.name.strategy": record_subject_name_strategy}
-        self._trade_ser = ProtobufSerializer(md.Trade, sr, ser_conf)
-        self._snapshot_ser = ProtobufSerializer(md.OrderBookSnapshot, sr, ser_conf)
-        self._ctx = SerializationContext(TOPIC, MessageField.VALUE)
+        conf = {"subject.name.strategy": record_subject_name_strategy}
+        self._ser = {
+            md.Trade: ProtobufSerializer(md.Trade, sr, conf),
+            md.OrderBookSnapshot: ProtobufSerializer(md.OrderBookSnapshot, sr, conf),
+            md.OrderBookDelta: ProtobufSerializer(md.OrderBookDelta, sr, conf),
+        }
 
-    async def handle(self, raw: str, recv_ts_ns: int) -> None:
-        """Map one raw WS frame to a proto and enqueue it. Unknown streams are
-        dropped silently — we only relay the two Phase-1 streams. Async because
-        _enqueue may yield to the loop under backpressure (see below)."""
-        msg = json.loads(raw)
-        stream = msg.get("stream", "")
-        data = msg.get("data")
-        if data is None:
+    async def handle(self, venue: Venue, raw: str, recv_ts_ns: int) -> None:
+        """Parse one raw WS frame via the venue adapter and enqueue it. Unknown
+        / control frames (parse -> None) are dropped."""
+        parsed = venue.parse(json.loads(raw), recv_ts_ns)
+        if parsed is None:
             return
+        pb, msg_type = parsed
+        ctx = SerializationContext(venue.topic, MessageField.VALUE)
+        value = self._ser[type(pb)](pb, ctx)
+        await self._enqueue(venue, value, msg_type)
 
-        if "@depth20" in stream:
-            pb = _to_snapshot(data, recv_ts_ns)
-            value = self._snapshot_ser(pb, self._ctx)
-            msg_type = "snapshot"
-        elif stream.endswith("@trade"):
-            pb = _to_trade(data, recv_ts_ns)
-            value = self._trade_ser(pb, self._ctx)
-            msg_type = "trade"
-        else:
-            return
-
-        # Keyed by symbol so all messages for a symbol share one partition and
-        # stay ordered (idempotence guarantees no dup/reorder within it).
-        await self._enqueue(value, msg_type)
-
-    async def _enqueue(self, value: bytes, msg_type: str) -> None:
-        """Enqueue with non-blocking backpressure (QA MSG_035).
-
-        librdkafka's local queue can fill faster than it drains under bursts.
-        On BufferError we must NEVER block the event loop (a synchronous
-        poll(0.5) would freeze it for 500ms and starve the WebSocket's
-        ping/pong, getting us disconnected). Instead: serve callbacks with a
-        non-blocking poll(0), then `await asyncio.sleep` to yield — the loop
-        keeps WS keepalives + the background poll task running, draining the
-        queue — and retry. Loops until the produce is accepted, applying
-        natural backpressure to WS consumption rather than dropping data."""
-        cb = partial(_on_delivery, VENUE, SYMBOL, msg_type)
+    async def _enqueue(self, venue: Venue, value: bytes, msg_type: str) -> None:
+        """Enqueue with non-blocking backpressure (QA MSG_035): on a full local
+        queue, serve callbacks with poll(0) then `await asyncio.sleep` to yield
+        — the loop keeps WS keepalives + the poll task draining — and retry.
+        Never blocks the event loop, never drops data."""
+        cb = partial(_on_delivery, venue.name, venue.symbol, msg_type)
+        key = venue.symbol.encode()
         stalls = 0
         while True:
             try:
-                self._producer.produce(TOPIC, key=SYMBOL.encode(), value=value,
-                                       on_delivery=cb)
+                self._producer.produce(venue.topic, key=key, value=value, on_delivery=cb)
                 return
             except BufferError:
-                self._producer.poll(0)            # non-blocking: serve callbacks
+                self._producer.poll(0)
                 stalls += 1
-                if stalls % 50 == 0:              # ~5s of sustained backpressure
-                    print(f"backpressure: local queue full {stalls*0.1:.0f}s "
+                if stalls % 50 == 0:
+                    print(f"backpressure: {venue.name} queue full {stalls * 0.1:.0f}s "
                           f"[{msg_type}]", file=sys.stderr, flush=True)
-                await asyncio.sleep(0.1)          # yield — loop stays responsive
+                await asyncio.sleep(0.1)
 
     def poll(self) -> None:
         self._producer.poll(0)
@@ -196,26 +137,32 @@ class FathomProducer:
 
 
 async def _poll_loop(producer: FathomProducer, stop: asyncio.Event) -> None:
-    """Continuously serve librdkafka delivery callbacks off the event loop."""
+    """Serve librdkafka delivery callbacks off the event loop."""
     while not stop.is_set():
         producer.poll()
         await asyncio.sleep(0.05)
 
 
-async def _stream(producer: FathomProducer, stop: asyncio.Event) -> None:
-    """Connect, relay frames, reconnect with exponential backoff + jitter until
-    stopped. recv_ts_ns is stamped before any parsing (the latency trap)."""
+async def _stream(producer: FathomProducer, venue: Venue, stop: asyncio.Event) -> None:
+    """Connect one venue, relay frames, reconnect with exponential backoff +
+    jitter until stopped. recv_ts_ns is stamped before any parsing."""
+    connect_kw: dict = {"max_queue": 4096}
+    if venue.max_size is not None:
+        connect_kw["max_size"] = venue.max_size  # Coinbase snapshot is >1 MiB
+
     attempt = 0
     while not stop.is_set():
         try:
             connected_at = time.monotonic()
-            async with websockets.connect(WS_URL, max_queue=4096) as ws:
-                print(f"WS connected -> {TOPIC}", flush=True)
+            async with websockets.connect(venue.ws_url, **connect_kw) as ws:
+                if venue.subscribe is not None:
+                    await ws.send(json.dumps(venue.subscribe))
+                print(f"WS connected {venue.name} -> {venue.topic}", flush=True)
                 async for raw in ws:
                     recv_ts_ns = time.monotonic_ns()  # LATENCY TRAP — first line
                     if attempt and time.monotonic() - connected_at >= HEALTHY_AFTER_S:
-                        attempt = 0  # connection proven healthy; reset backoff ramp
-                    await producer.handle(raw, recv_ts_ns)
+                        attempt = 0
+                    await producer.handle(venue, raw, recv_ts_ns)
                     if stop.is_set():
                         break
         except asyncio.CancelledError:
@@ -226,8 +173,8 @@ async def _stream(producer: FathomProducer, stop: asyncio.Event) -> None:
             attempt += 1
             delay = min(BACKOFF_BASE_S * 2 ** (attempt - 1), BACKOFF_CAP_S)
             delay += random.uniform(0, BACKOFF_JITTER_S)
-            print(f"WS dropped ({e!r}); reconnect attempt {attempt} in {delay:.1f}s",
-                  file=sys.stderr, flush=True)
+            print(f"WS dropped {venue.name} ({e!r}); reconnect attempt {attempt} "
+                  f"in {delay:.1f}s", file=sys.stderr, flush=True)
             try:
                 await asyncio.wait_for(stop.wait(), timeout=delay)
             except asyncio.TimeoutError:
@@ -236,7 +183,8 @@ async def _stream(producer: FathomProducer, stop: asyncio.Event) -> None:
 
 async def main() -> None:
     start_http_server(METRICS_PORT)
-    print(f"metrics on :{METRICS_PORT}  bootstrap={BOOTSTRAP}  sr={SR_URL}", flush=True)
+    names = ", ".join(v.name for v in venues.ALL)
+    print(f"metrics on :{METRICS_PORT}  bootstrap={BOOTSTRAP}  venues=[{names}]", flush=True)
     producer = FathomProducer()
     stop = asyncio.Event()
 
@@ -245,8 +193,9 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     poller = asyncio.create_task(_poll_loop(producer, stop))
+    streams = [asyncio.create_task(_stream(producer, v, stop)) for v in venues.ALL]
     try:
-        await _stream(producer, stop)
+        await asyncio.gather(*streams)
     finally:
         stop.set()
         poller.cancel()

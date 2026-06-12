@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from producer.normalize import binance_ms_to_ns  # noqa: E402
+from producer.normalize import binance_ms_to_ns, coinbase_iso_to_ns  # noqa: E402
 
 
 def test_ms_to_ns_empirical_anchor():
@@ -26,6 +26,17 @@ def test_ms_to_ns_is_exact_past_2pow53():
     # int math stays exact where float (2^53 ~ 9.0e15) would have lost precision.
     ms = 1_999_999_999_999
     assert binance_ms_to_ns(ms) == ms * 1_000_000
+
+
+def test_coinbase_iso_to_ns_us_precision():
+    # Probe sample: ISO µs string -> ns (x1000), exact via integer timedelta.
+    assert coinbase_iso_to_ns("2026-06-12T01:48:21.979511Z") == 1_781_228_901_979_511_000
+
+
+def test_coinbase_iso_to_ns_handles_offset_form():
+    # Same instant written with an explicit +00:00 offset must match the Z form.
+    assert (coinbase_iso_to_ns("2026-06-12T01:48:21.979511Z")
+            == coinbase_iso_to_ns("2026-06-12T01:48:21.979511+00:00"))
 
 
 if __name__ == "__main__":
