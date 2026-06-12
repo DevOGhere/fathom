@@ -1,11 +1,8 @@
-PHASE 3 CHUNK B — started 2026-06-12T15:02:59.644255+00:00
-[e0-baseline] n=1612 P50=545.2ms P99=4424.3ms gapsΔ=0 crashed=False knobs={}
-[e1-fetch10] n=1643 P50=526.0ms P99=4208.2ms gapsΔ=0 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10'}
-[e2-fetch10-flush50] n=600 P50=100.5ms P99=248.5ms gapsΔ=1020 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10', 'FLUSH_SECONDS': '0.05'}
-[ladder] best=e2-fetch10-flush50 P99=248.49ms
-[load3000] n=173628 P50=204.8ms P99=497.2ms gapsΔ=1019 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10', 'FLUSH_SECONDS': '0.05'}
-[soak] warm. gap baseline=1524  start=2026-06-12T15:09:00+00:00
-[soak] FAIL crashed=no gapsΔ=3052 trades TS/CH=39107/39107 feats TS/CH=4614/4614 empty_min=0 n=1799 P50=102.9ms P99=248.8ms
-[soak] CDF: <=1ms:0.0%  <=5ms:0.0%  <=10ms:12.0%  <=25ms:14.6%  <=50ms:23.3%  <=100ms:49.0%  <=250ms:99.4%  <=500ms:100.0%  <=1000ms:100.0%  <=5000ms:100.0%
-[soak] window: 2026-06-12T15:09:00+00:00 -> 2026-06-12T15:13:31+00:00  knobs={'FETCH_WAIT_MAX_MS': '10', 'FLUSH_SECONDS': '0.05'}
-CHUNK B FAIL — 2026-06-12T15:13:40.067599+00:00
+PHASE 3 CHUNK B — started 2026-06-12T15:32:35.667437+00:00
+[e0-baseline] n=8047 P50=563.2ms P99=4518.1ms gapsΔ=0 crashed=False knobs={}
+[e1-fetch10] n=8126 P50=575.0ms P99=4582.2ms gapsΔ=0 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10'}
+[e2-fetch10-flush50] n=13935 P50=237.1ms P99=5000.0ms gapsΔ=0 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10', 'FLUSH_SECONDS': '0.05'}
+[e3-asynccommit] n=18487 P50=5000.0ms P99=5000.0ms gapsΔ=0 crashed=False knobs={'FETCH_WAIT_MAX_MS': '10', 'FLUSH_SECONDS': '0.05', 'COMMIT_ASYNC': '1'}
+[ladder] best=e0-baseline P99=4518.14ms
+[load3000] n=196686 P50=5000.0ms P99=5000.0ms gapsΔ=0 crashed=False knobs={}
+[soak] warm. gap baseline=5  start=2026-06-12T16:01:22+00:00

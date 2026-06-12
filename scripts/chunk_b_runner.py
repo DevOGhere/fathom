@@ -242,9 +242,17 @@ def main() -> int:
         ("e2-fetch10-flush50", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05"}),
         ("e3-asynccommit", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05",
                             "COMMIT_ASYNC": "1"}),
+        ("e4-pipelined", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.05",
+                          "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1"}),
+        ("e5-pipelined20", {"FETCH_WAIT_MAX_MS": "10", "FLUSH_SECONDS": "0.02",
+                            "COMMIT_ASYNC": "1", "PIPELINED_FLUSH": "1"}),
     ]
     results = [experiment(n, k, warm, meas) for n, k in ladder]
-    viable = [r for r in results if not r.get("crashed") and r["n"] > 0]
+    healthy = [r for r in results if not r.get("crashed") and r["n"] > 0]
+    # a P99 pinned at the +Inf floor (>=4999ms) means the consumer fell
+    # behind and measured its own backlog — that config is a spiral, not a
+    # candidate (e2/e3 lesson)
+    viable = [r for r in healthy if r["p99_ms"] < 4999] or healthy
     best = min(viable, key=lambda r: r["p99_ms"])
     log(f"[ladder] best={best['name']} P99={best['p99_ms']}ms")
 

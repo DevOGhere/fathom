@@ -64,6 +64,11 @@ QUEUED_MIN_MESSAGES = int(os.environ.get("QUEUED_MIN_MESSAGES", "100000"))
 # round-trip no longer blocks the consume loop. A failed async commit just
 # re-delivers an already-flushed batch.
 COMMIT_ASYNC = os.environ.get("COMMIT_ASYNC", "0") == "1"
+# PIPELINED_FLUSH=1: sink writes happen in a background thread while the
+# loop keeps consuming; offsets captured at buffer-swap are committed when
+# that batch's write completes. Same at-least-once ordering, no hot-path
+# stall (the sync flush every FLUSH_SECONDS starves consumption — measured).
+PIPELINED_FLUSH = os.environ.get("PIPELINED_FLUSH", "0") == "1"
 
 PG_DSN = (f"host={os.environ.get('PGHOST', 'localhost')} "
           f"port={os.environ.get('PGPORT', '5432')} "
@@ -166,6 +171,8 @@ class Processor:
 
     # -- main loop -----------------------------------------------------------------
     def run(self, stop_flag: dict) -> None:
+        self._pending = None
+        self._pending_offsets = []
         self._consumer.subscribe(RAW_TOPICS)
         print(f"consuming {RAW_TOPICS}  metrics :{METRICS_PORT}", flush=True)
         try:
@@ -189,10 +196,32 @@ class Processor:
                         self._on_book_msg(pb, is_snapshot=False)
                     # other types (OHLCVBar etc.) — not consumed in Phase 2
 
-                if self._sink.should_flush():
+                if PIPELINED_FLUSH:
+                    if self._pending is not None and self._pending.done():
+                        self._pending.result()      # store failure -> crash, no commit
+                        if self._pending_offsets:
+                            self._consumer.commit(offsets=self._pending_offsets,
+                                                  asynchronous=COMMIT_ASYNC)
+                        self._pending = None
+                    if self._pending is None and self._sink.should_flush():
+                        offsets = [tp for tp in
+                                   self._consumer.position(self._consumer.assignment())
+                                   if tp.offset > 0]
+                        fut = self._sink.flush_async()
+                        if fut is not None:
+                            self._pending, self._pending_offsets = fut, offsets
+                elif self._sink.should_flush():
                     if self._sink.flush():
                         self._consumer.commit(asynchronous=COMMIT_ASYNC)  # post-flush only
         finally:
+            try:
+                if self._pending is not None:
+                    self._pending.result()
+                    if self._pending_offsets:
+                        self._consumer.commit(offsets=self._pending_offsets,
+                                              asynchronous=False)
+            except Exception as e:  # noqa: BLE001 — uncommitted = redelivered, safe
+                print(f"in-flight flush failed at shutdown: {e}", file=sys.stderr, flush=True)
             self._sink.close()
             self._producer.flush(10)
             self._consumer.close()

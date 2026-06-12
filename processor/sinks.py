@@ -76,6 +76,10 @@ class DualSink:
             host=ch_host, port=ch_port, username=ch_user,
             password=ch_password, database=ch_db)
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="sink")
+        # Pipelined-flush lane (Phase 3 Chunk B): one background batch in
+        # flight max, so the consume loop never blocks on a DB round-trip.
+        self._flusher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flush")
+        self._inflight = None
         self._trades: list[tuple] = []      # row prefix (no store_ts) per buffer
         self._features: list[tuple] = []
         self._last_flush = time.monotonic()
@@ -100,34 +104,56 @@ class DualSink:
                                    time.monotonic() - self._last_flush >= FLUSH_SECONDS)
 
     # -- flushing ----------------------------------------------------------------
-    def flush(self) -> int:
-        """Stamp store_ts_ns, write both stores concurrently, observe latency.
-        Returns rows written. Raises on either store failing (caller decides
-        whether to commit Kafka offsets — at-least-once)."""
-        if not self._trades and not self._features:
-            self._last_flush = time.monotonic()
-            return 0
-
-        store_ts_ns = time.monotonic_ns()          # THE latency trap (§6)
+    def _swap(self):
+        """Stamp store_ts_ns and take the buffers. The stamp happens at the
+        moment the batch leaves the buffer — the §6 trap, both modes."""
+        store_ts_ns = time.monotonic_ns()
         trades = [row + (store_ts_ns,) for row in self._trades]
         features = [row + (store_ts_ns,) for row in self._features]
         self._trades, self._features = [], []
+        self._last_flush = time.monotonic()
+        return trades, features, store_ts_ns
 
+    def _execute(self, trades: list[tuple], features: list[tuple],
+                 store_ts_ns: int) -> int:
         futures = [self._pool.submit(self._write_ts, trades, features),
                    self._pool.submit(self._write_ch, trades, features)]
         done, _ = wait(futures)
         for f in done:
             f.result()                              # re-raise store failures
-
         for row in trades:                          # recv_ts_ns is index -2
             TICK_TO_STORE.labels(row[1], "trades").observe(store_ts_ns - row[-2])
         for row in features:
             TICK_TO_STORE.labels(row[1], "derived_features").observe(store_ts_ns - row[-2])
         ROWS_STORED.labels("trades").inc(len(trades))
         ROWS_STORED.labels("derived_features").inc(len(features))
-
-        self._last_flush = time.monotonic()
         return len(trades) + len(features)
+
+    def flush(self) -> int:
+        """Synchronous flush: stamp, write both stores concurrently, return
+        rows written. Raises on either store failing (caller decides whether
+        to commit Kafka offsets — at-least-once)."""
+        if not self._trades and not self._features:
+            self._last_flush = time.monotonic()
+            return 0
+        return self._execute(*self._swap())
+
+    def flush_async(self):
+        """Pipelined flush: swap buffers and write in the BACKGROUND so the
+        consume loop keeps polling during the DB round-trip (a sync flush
+        every 50ms starves consumption — measured, Chunk B e2/e3 spiral).
+        One batch in flight max; while busy, buffers accumulate (natural
+        backpressure) and this returns None. Caller captures its consumer
+        positions AT THE SWAP and commits them only when the returned future
+        completes — the commit-after-flush ordering is unchanged."""
+        if self._inflight is not None and not self._inflight.done():
+            return None
+        if not self._trades and not self._features:
+            self._last_flush = time.monotonic()
+            return None
+        trades, features, store_ts_ns = self._swap()
+        self._inflight = self._flusher.submit(self._execute, trades, features, store_ts_ns)
+        return self._inflight
 
     def _write_ts(self, trades: list[tuple], features: list[tuple]) -> None:
         with self._pg.pipeline():                  # protocol-level batching
@@ -145,7 +171,10 @@ class DualSink:
             self._ch.insert("derived_features", features, column_names=_FEATURE_COLS)
 
     def close(self) -> None:
+        if self._inflight is not None:
+            self._inflight.result()       # surface in-flight failures first
         self.flush()
+        self._flusher.shutdown(wait=True)
         self._pool.shutdown(wait=True)
         self._pg.close()
         self._ch.close()
