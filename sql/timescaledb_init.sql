@@ -90,5 +90,8 @@ CREATE TABLE IF NOT EXISTS derived_features (
 );
 SELECT create_hypertable('derived_features', 'derived_at', if_not_exists => true);
 
+ALTER TABLE derived_features ADD COLUMN IF NOT EXISTS latency_us BIGINT
+    GENERATED ALWAYS AS ((store_ts_ns - recv_ts_ns) / 1000) STORED;
+
 CREATE OR REPLACE VIEW derived_features_clean AS
     SELECT * FROM derived_features WHERE is_late_arrival = false;
