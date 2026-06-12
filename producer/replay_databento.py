@@ -80,7 +80,9 @@ def _diff(prev: dict[float, float], curr: dict[float, float]) -> list:
     return out
 
 
-async def replay(dbn_path: Path) -> dict[str, int]:
+async def replay(dbn_path: Path, pace: int = 0) -> dict[str, int]:
+    """pace > 0 throttles to ~pace records/sec (steady-state load benchmark);
+    pace == 0 is max velocity (throughput stress)."""
     import databento as db
 
     producer = FathomProducer()
@@ -129,6 +131,10 @@ async def replay(dbn_path: Path) -> dict[str, int]:
             stats["trade"] += 1
 
         prev_bids, prev_asks = bids, asks
+        if pace and stats["records"] % pace == 0:
+            drift = stats["records"] / pace - (time.monotonic() - t0)
+            if drift > 0:
+                await asyncio.sleep(drift)   # hold the requested rate
         if stats["records"] % 2000 == 0:
             producer.poll()
             await asyncio.sleep(0)   # let delivery callbacks breathe
@@ -146,4 +152,4 @@ if __name__ == "__main__":
                    default=Path(os.environ.get("DBN_PATH", DEFAULT_DBN)))
     args = p.parse_args()
     start_http_server(int(os.environ.get("METRICS_PORT", "8005")))
-    asyncio.run(replay(args.dbn))
+    asyncio.run(replay(args.dbn, pace=int(os.environ.get("PACE", "0"))))

@@ -1,0 +1,2 @@
+PHASE 3 CHUNK B — started 2026-06-12T15:00:19.767868+00:00
+[e0-baseline] n=596 P50=5000.0ms P99=5000.0ms gapsΔ=1012 crashed=False knobs={}

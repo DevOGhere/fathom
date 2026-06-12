@@ -54,6 +54,12 @@ RAW_TOPICS = os.environ.get(
     "RAW_TOPICS", "market.raw.binance.btcusdt,market.raw.coinbase.btcusd").split(",")
 OFFSET_RESET = os.environ.get("OFFSET_RESET", "latest")
 
+# Chunk-B latency knobs (MSG_043 conflict on record -> tuning sanctioned).
+# Defaults = librdkafka defaults, so an unset env changes nothing.
+FETCH_WAIT_MAX_MS = int(os.environ.get("FETCH_WAIT_MAX_MS", "500"))
+FETCH_MIN_BYTES = int(os.environ.get("FETCH_MIN_BYTES", "1"))
+QUEUED_MIN_MESSAGES = int(os.environ.get("QUEUED_MIN_MESSAGES", "100000"))
+
 PG_DSN = (f"host={os.environ.get('PGHOST', 'localhost')} "
           f"port={os.environ.get('PGPORT', '5432')} "
           f"dbname={os.environ.get('POSTGRES_DB', 'fathom')} "
@@ -82,6 +88,9 @@ class Processor:
             "group.id": os.environ.get("CONSUMER_GROUP", "fathom-processor"),  # replay runs use a side group
             "auto.offset.reset": OFFSET_RESET,
             "enable.auto.commit": False,       # commit AFTER successful flush only
+            "fetch.wait.max.ms": FETCH_WAIT_MAX_MS,
+            "fetch.min.bytes": FETCH_MIN_BYTES,
+            "queued.min.messages": QUEUED_MIN_MESSAGES,
         })
         self._producer = Producer({
             "bootstrap.servers": BOOTSTRAP,
