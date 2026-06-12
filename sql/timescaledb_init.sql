@@ -23,9 +23,14 @@ CREATE TABLE IF NOT EXISTS trades (
     is_buyer_maker  BOOLEAN,
     is_late_arrival BOOLEAN     NOT NULL DEFAULT false,
     recv_ts_ns      BIGINT,
-    store_ts_ns     BIGINT
+    store_ts_ns     BIGINT,
+    latency_us      BIGINT GENERATED ALWAYS AS
+                    ((store_ts_ns - recv_ts_ns) / 1000) STORED  -- ingest latency, queryable
 );
 SELECT create_hypertable('trades', 'event_ts', if_not_exists => true);
+-- Idempotent backfill for an already-created table (CREATE IF NOT EXISTS skips existing).
+ALTER TABLE trades ADD COLUMN IF NOT EXISTS latency_us BIGINT
+    GENERATED ALWAYS AS ((store_ts_ns - recv_ts_ns) / 1000) STORED;
 CREATE INDEX IF NOT EXISTS trades_venue_symbol_ts_idx
     ON trades (venue, symbol, event_ts DESC);
 

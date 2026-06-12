@@ -17,10 +17,14 @@ CREATE TABLE IF NOT EXISTS fathom.trades (
     is_buyer_maker  Bool,
     is_late_arrival Bool DEFAULT false,
     recv_ts_ns      Int64,
-    store_ts_ns     Int64
+    store_ts_ns     Int64,
+    latency_us      Int64 MATERIALIZED intDiv(store_ts_ns - recv_ts_ns, 1000)  -- ingest latency
 ) ENGINE = ReplacingMergeTree()
 PARTITION BY toYYYYMMDD(event_ts)
 ORDER BY (venue, symbol, event_ts, trade_id);
+-- Idempotent backfill for an already-created table.
+ALTER TABLE fathom.trades ADD COLUMN IF NOT EXISTS latency_us Int64
+    MATERIALIZED intDiv(store_ts_ns - recv_ts_ns, 1000);
 
 CREATE VIEW IF NOT EXISTS fathom.trades_clean AS
     SELECT * FROM fathom.trades WHERE is_late_arrival = false;
@@ -41,10 +45,14 @@ CREATE TABLE IF NOT EXISTS fathom.derived_features (
     best_ask_qty     Float64,
     is_late_arrival  Bool DEFAULT false,
     recv_ts_ns       Int64,
-    store_ts_ns      Int64
+    store_ts_ns      Int64,
+    latency_us       Int64 MATERIALIZED intDiv(store_ts_ns - recv_ts_ns, 1000)  -- derive→store latency
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMMDD(derived_at)
 ORDER BY (venue, symbol, derived_at);
+-- Idempotent backfill for an already-created table.
+ALTER TABLE fathom.derived_features ADD COLUMN IF NOT EXISTS latency_us Int64
+    MATERIALIZED intDiv(store_ts_ns - recv_ts_ns, 1000);
 
 CREATE VIEW IF NOT EXISTS fathom.derived_features_clean AS
     SELECT * FROM fathom.derived_features WHERE is_late_arrival = false;
