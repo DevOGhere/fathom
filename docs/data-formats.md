@@ -34,3 +34,14 @@ Sample: `ES.c.0` (continuous front month) 2026-06-09 14:00→14:05 UTC, 288,530 
 1. `event_ts_ns`: producer converts ms (live) / µs (replay) → ns at ingest; store the unit conversion in ONE function with unit tests.
 2. depth20 partial stream has no event time → `event_ts_ns = 0` sentinel or omit; do not fake it from recv time.
 3. String decimal parsing: exact decimal→float64 conversion at the producer boundary only.
+
+## Phase-3 finding (2026-06-12): MDP3 multi-fill `sequence` collisions
+- 319 of 11,569 T-action records in the Day-2 ES slice share (`sequence`,
+  `ts_event`) with another fill — one aggressor sweeping multiple resting
+  orders emits one record per fill, same packet sequence. 94 of those groups
+  are identical even in (price, size).
+- Consequence: `sequence` is NOT a unique trade id. ClickHouse trades
+  (ReplacingMergeTree, ORDER BY ... trade_id — frozen DDL) silently merged
+  319 real fills when trade_id=sequence. Producer maps trade_id to a
+  deterministic per-replay trade ordinal instead (producer/replay_databento.py);
+  exchange sequence remains in the source .dbn file.

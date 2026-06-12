@@ -17,8 +17,14 @@ disk is the firehose. Plan gated MSG_050/052/053:
     legally; what Phase 3 must prove is OUR pipeline loses nothing, and a
     fabricated-contiguous chain makes the processor's U/u gap detection a
     zero-loss assertion over the transport.
-  - action T -> Trade (trade_id = exchange sequence; is_buyer_maker = aggressor
-    was the ask side). price/size: DBN fixed-point 1e-9 -> float.
+  - action T -> Trade. trade_id is a DETERMINISTIC TRADE ORDINAL, not the DBN
+    `sequence`: MDP3 multi-fill events (one aggressor sweeping several resting
+    orders) share sequence AND ts_event — 319 collisions in the Day-2 slice —
+    and ClickHouse's ReplacingMergeTree (ORDER BY ... trade_id, frozen DDL)
+    would silently merge those distinct fills into one row. The ordinal keeps
+    every fill in both stores and is replay-stable; exchange sequence remains
+    recoverable from the source DBN file. is_buyer_maker = aggressor was the
+    ask side. price/size: DBN fixed-point 1e-9 -> float.
   - recv_ts_ns = time.monotonic_ns() at iterator yield (MSG_054: constraint
     withdrawn — live monotonic stamps are the whole point of the stress
     benchmark); ts_event (native ns) -> event_ts_ns.
@@ -115,7 +121,7 @@ async def replay(dbn_path: Path) -> dict[str, int]:
         if record.action == "T":
             await producer.publish(DATABENTO, md.Trade(
                 venue="databento", symbol="es",
-                trade_id=record.sequence,
+                trade_id=stats["trade"] + 1,   # deterministic ordinal, see docstring
                 price=record.price * PX_SCALE, quantity=float(record.size),
                 is_buyer_maker=(record.side == "A"),  # ask-side aggressor sold
                 event_ts_ns=record.ts_event, recv_ts_ns=recv_ts_ns,
