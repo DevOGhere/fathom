@@ -119,6 +119,40 @@ services:
       retries: 5
       start_period: 15s
 
+  processor:
+    build:
+      context: .
+      dockerfile: processor/Dockerfile
+    container_name: fathom-processor
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: redpanda:9092
+      SCHEMA_REGISTRY_URL: http://redpanda:8081
+      PGHOST: timescaledb
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      CH_HOST: clickhouse
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      METRICS_PORT: 8003
+    ports:
+      - "8003:8003"   # Prometheus metrics (fathom_tick_to_store_latency_ns)
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8003/metrics')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   tardis-machine:
     image: tardisdev/tardis-machine@sha256:04a6ed658fbb8aadcc46e91037b433f08b4c72e91be451eabbbe43d126129c9b  # latest as of 2026-06-12
     container_name: fathom-tardis
