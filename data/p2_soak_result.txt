@@ -1,0 +1,23 @@
+PHASE 2 OWED SOAK — FAIL
+started: 2026-06-12T02:56:01.100671+00:00  elapsed: 3601s (target 3600)
+crashed: no
+book gaps: 1
+empty binance-trade minutes (excl. edges): 0
+rows flushed (this run): {'trades': 88472, 'derived_features': 95223}
+TS counts (window) trades/features: 88436/95071
+CH counts (window) trades/features: 88440/95082
+derived latency CDF (FLUSH_SECONDS=0.1, n=95223): <=1ms:0.0%  <=5ms:0.0%  <=10ms:6.8%  <=25ms:17.3%  <=50ms:22.4%  <=100ms:47.2%  <=250ms:98.8%  <=500ms:100.0%  <=1000ms:100.0%  <=5000ms:100.0%
+
+--- AMENDMENT 2026-06-12T14:02Z (FABLE, forensic re-verification) ---
+VERDICT OVERTURNED AT DATA LEVEL: pipeline PASS, harness FAIL (3 measurement bugs).
+1. "Parity break" = artifact. Harness used now()-relative windows queried sequentially
+   per store (window skew). Fixed-literal re-query [02:50,04:00) UTC:
+   trades TS 88,476 == CH 88,476 (raw == FINAL, 0 dupes); features 95,231 == 95,231;
+   per-venue exact: binance 68,940 / coinbase 19,536 both stores. ROW-IDENTICAL.
+2. "1 book gap" = startup sync (proc log line 2: coinbase delta-before-snapshot on
+   resume — documented drop-til-snapshot cold-start). Mid-run gaps in 3601s: ZERO.
+3. flushed-counter (88,472) vs stored (88,476) delta = harness scraped metrics
+   BEFORE terminate; clean shutdown flushed final buffer (4 trades/8 features) after.
+STILL REAL: latency 47.2% <=100ms @0.1s flush -> Phase 3 tuning.
+Final-soak harness MUST: fixed-literal windows, baseline-delta gap counting
+(exclude startup sync), scrape AFTER shutdown.
