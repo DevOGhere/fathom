@@ -137,9 +137,10 @@ class FathomProducer:
         self._snapshot_ser = ProtobufSerializer(md.OrderBookSnapshot, sr, ser_conf)
         self._ctx = SerializationContext(TOPIC, MessageField.VALUE)
 
-    def handle(self, raw: str, recv_ts_ns: int) -> None:
+    async def handle(self, raw: str, recv_ts_ns: int) -> None:
         """Map one raw WS frame to a proto and enqueue it. Unknown streams are
-        dropped silently — we only relay the two Phase-1 streams."""
+        dropped silently — we only relay the two Phase-1 streams. Async because
+        _enqueue may yield to the loop under backpressure (see below)."""
         msg = json.loads(raw)
         stream = msg.get("stream", "")
         data = msg.get("data")
@@ -159,16 +160,33 @@ class FathomProducer:
 
         # Keyed by symbol so all messages for a symbol share one partition and
         # stay ordered (idempotence guarantees no dup/reorder within it).
-        self._enqueue(value, msg_type)
+        await self._enqueue(value, msg_type)
 
-    def _enqueue(self, value: bytes, msg_type: str) -> None:
+    async def _enqueue(self, value: bytes, msg_type: str) -> None:
+        """Enqueue with non-blocking backpressure (QA MSG_035).
+
+        librdkafka's local queue can fill faster than it drains under bursts.
+        On BufferError we must NEVER block the event loop (a synchronous
+        poll(0.5) would freeze it for 500ms and starve the WebSocket's
+        ping/pong, getting us disconnected). Instead: serve callbacks with a
+        non-blocking poll(0), then `await asyncio.sleep` to yield — the loop
+        keeps WS keepalives + the background poll task running, draining the
+        queue — and retry. Loops until the produce is accepted, applying
+        natural backpressure to WS consumption rather than dropping data."""
         cb = partial(_on_delivery, VENUE, SYMBOL, msg_type)
-        try:
-            self._producer.produce(TOPIC, key=SYMBOL.encode(), value=value, on_delivery=cb)
-        except BufferError:
-            # Local queue full — serve delivery callbacks to drain, then retry once.
-            self._producer.poll(0.5)
-            self._producer.produce(TOPIC, key=SYMBOL.encode(), value=value, on_delivery=cb)
+        stalls = 0
+        while True:
+            try:
+                self._producer.produce(TOPIC, key=SYMBOL.encode(), value=value,
+                                       on_delivery=cb)
+                return
+            except BufferError:
+                self._producer.poll(0)            # non-blocking: serve callbacks
+                stalls += 1
+                if stalls % 50 == 0:              # ~5s of sustained backpressure
+                    print(f"backpressure: local queue full {stalls*0.1:.0f}s "
+                          f"[{msg_type}]", file=sys.stderr, flush=True)
+                await asyncio.sleep(0.1)          # yield — loop stays responsive
 
     def poll(self) -> None:
         self._producer.poll(0)
@@ -197,7 +215,7 @@ async def _stream(producer: FathomProducer, stop: asyncio.Event) -> None:
                     recv_ts_ns = time.monotonic_ns()  # LATENCY TRAP — first line
                     if attempt and time.monotonic() - connected_at >= HEALTHY_AFTER_S:
                         attempt = 0  # connection proven healthy; reset backoff ramp
-                    producer.handle(raw, recv_ts_ns)
+                    await producer.handle(raw, recv_ts_ns)
                     if stop.is_set():
                         break
         except asyncio.CancelledError:
